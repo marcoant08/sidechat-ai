@@ -1,54 +1,31 @@
+import type { SearchCredentials, SearchResponse } from './types';
+
+const ENDPOINT = 'https://www.googleapis.com/customsearch/v1';
+const MAX_RESULTS = 5;
+
 /**
- * Cliente da Google Custom Search JSON API (Programmable Search Engine).
+ * Google Custom Search JSON API (Programmable Search Engine). Requer `apiKey`
+ * e `cx`. A API está fechada para novos clientes e será descontinuada em
+ * 01/01/2027; mantida aqui para quem já tem acesso.
  * Docs: https://developers.google.com/custom-search/v1/overview
- *
- * Precisa de duas credenciais:
- * - `apiKey`: chave do Google Cloud com a Custom Search API habilitada;
- * - `cx`: id do Programmable Search Engine (pode buscar a web toda).
  */
-
-const SEARCH_ENDPOINT = 'https://www.googleapis.com/customsearch/v1';
-
-export interface SearchResult {
-  title: string;
-  link: string;
-  snippet: string;
-}
-
-export interface GoogleSearchCredentials {
-  googleApiKey?: string;
-  googleCx?: string;
-}
-
-export interface GoogleSearchOptions extends GoogleSearchCredentials {
+export async function googleSearch(options: {
   query: string;
-  /** Quantidade de resultados (1 a 10). */
-  num?: number;
-}
-
-export function hasGoogleSearchCredentials(
-  creds: GoogleSearchCredentials | null | undefined,
-): boolean {
-  return Boolean(creds?.googleApiKey?.trim() && creds?.googleCx?.trim());
-}
-
-export async function googleSearch(
-  options: GoogleSearchOptions,
-): Promise<SearchResult[]> {
-  const apiKey = options.googleApiKey?.trim();
-  const cx = options.googleCx?.trim();
+  credentials: SearchCredentials;
+}): Promise<SearchResponse> {
+  const apiKey = options.credentials.apiKey?.trim();
+  const cx = options.credentials.cx?.trim();
   const query = options.query.trim();
   if (!apiKey || !cx) {
     throw new Error('Busca no Google sem credenciais configuradas.');
   }
-  if (!query) return [];
+  if (!query) return { results: [] };
 
-  const num = Math.min(Math.max(options.num ?? 5, 1), 10);
-  const url = new URL(SEARCH_ENDPOINT);
+  const url = new URL(ENDPOINT);
   url.searchParams.set('key', apiKey);
   url.searchParams.set('cx', cx);
   url.searchParams.set('q', query);
-  url.searchParams.set('num', String(num));
+  url.searchParams.set('num', String(MAX_RESULTS));
 
   const response = await fetch(url.toString(), { method: 'GET' });
   if (!response.ok) {
@@ -64,34 +41,13 @@ export async function googleSearch(
     items?: Array<{ title?: string; link?: string; snippet?: string }>;
   };
 
-  return (json.items ?? [])
+  const results = (json.items ?? [])
     .map((item) => ({
       title: (item.title ?? '').trim(),
       link: (item.link ?? '').trim(),
       snippet: (item.snippet ?? '').trim(),
     }))
     .filter((result) => result.link || result.snippet);
-}
 
-/** Formata os resultados como contexto para o modelo. */
-export function formatSearchResults(
-  query: string,
-  results: SearchResult[],
-): string {
-  if (results.length === 0) {
-    return `Resultados de busca na web para "${query}": nenhum resultado encontrado.`;
-  }
-  const lines = results.map((result, index) => {
-    const parts = [`${index + 1}. ${result.title || result.link}`];
-    if (result.link) parts.push(`   ${result.link}`);
-    if (result.snippet) parts.push(`   ${result.snippet}`);
-    return parts.join('\n');
-  });
-  return [
-    `Resultados de busca na web para "${query}":`,
-    '',
-    ...lines,
-    '',
-    'Use essas informações para responder à última mensagem do usuário. Se os resultados não bastarem, diga o que conseguiu apurar.',
-  ].join('\n');
+  return { results };
 }

@@ -11,11 +11,8 @@ import {
   buildSearchQuery,
   decideSearchNeeded,
 } from '../lib/search/decide';
-import {
-  formatSearchResults,
-  googleSearch,
-  hasGoogleSearchCredentials,
-} from '../lib/search/google';
+import { formatSearchResults, runSearch } from '../lib/search';
+import { isSearchReady } from '../lib/search/types';
 import {
   appendMessages,
   clearSessions,
@@ -31,15 +28,11 @@ import {
   saveTheme,
 } from '../lib/storage/settings';
 import {
-  disableVaultPassword,
   getProviderApiKey,
-  getSearchCredentials,
+  getSearchState,
   getVaultStatus,
-  lockVault,
   setProviderApiKey,
-  setSearchCredentials,
-  setupVault,
-  unlockVault,
+  setSearchConfig,
 } from '../lib/storage/vault';
 
 const SYSTEM_PROMPT = [
@@ -83,14 +76,6 @@ async function handleChatSend(
   msg: Extract<ClientMessage, { type: 'CHAT_SEND' }>,
   tabId: number | undefined,
 ): Promise<ServerMessage> {
-  const status = await getVaultStatus();
-  if (!status.unlocked) {
-    return {
-      type: 'ERROR',
-      error: 'Cofre bloqueado. Desbloqueie nas Options.',
-    };
-  }
-
   const apiKey = await getProviderApiKey(msg.provider);
   if (!apiKey) {
     return {
@@ -130,10 +115,17 @@ async function handleChatSend(
   ];
 
   const settings = await getSettings();
-  const searchCreds = settings.searchEnabled
-    ? await getSearchCredentials()
+  const searchState = settings.searchEnabled
+    ? await getSearchState()
     : null;
-  const searchReady = hasGoogleSearchCredentials(searchCreds);
+  const searchProvider = searchState?.provider;
+  const searchCredentials =
+    searchState && searchProvider
+      ? (searchState.credentials[searchProvider] ?? {})
+      : {};
+  const searchReady = searchProvider
+    ? isSearchReady(searchProvider, searchCredentials)
+    : false;
 
   // Acknowledge start; stream continues asynchronously
   void (async () => {
@@ -142,7 +134,12 @@ async function handleChatSend(
       let requestMessages = history;
 
       // Busca automática: o modelo decide se precisa de dados atuais da web.
-      if (settings.searchEnabled && searchReady && searchCreds) {
+      if (
+        settings.searchEnabled &&
+        searchReady &&
+        searchProvider &&
+        searchState
+      ) {
         const shouldSearch = await decideSearchNeeded({
           provider: msg.provider,
           model,
@@ -159,12 +156,12 @@ async function handleChatSend(
             });
             let searchBlock = '';
             try {
-              const results = await googleSearch({
-                googleApiKey: searchCreds.googleApiKey,
-                googleCx: searchCreds.googleCx,
+              const response = await runSearch({
+                provider: searchProvider,
                 query,
+                credentials: searchCredentials,
               });
-              searchBlock = formatSearchResults(query, results);
+              searchBlock = formatSearchResults(query, response);
             } catch (searchErr) {
               const detail =
                 searchErr instanceof Error ? searchErr.message : 'falha';
@@ -234,30 +231,15 @@ async function dispatch(
       const status = await getVaultStatus();
       return { type: 'VAULT_STATUS_RESULT', ...status };
     }
-    case 'VAULT_SETUP': {
-      await setupVault(message.passphrase);
-      return { type: 'OK' };
-    }
-    case 'VAULT_UNLOCK': {
-      await unlockVault(message.passphrase);
-      return { type: 'OK' };
-    }
-    case 'VAULT_LOCK': {
-      await lockVault();
-      return { type: 'OK' };
-    }
-    case 'VAULT_DISABLE_PASSWORD': {
-      await disableVaultPassword();
-      return { type: 'OK' };
-    }
     case 'VAULT_SET_KEY': {
       await setProviderApiKey(message.provider, message.apiKey);
       return { type: 'OK' };
     }
     case 'VAULT_SET_SEARCH': {
-      await setSearchCredentials({
-        googleApiKey: message.googleApiKey,
-        googleCx: message.googleCx,
+      await setSearchConfig({
+        provider: message.provider,
+        providerId: message.providerId,
+        credentials: message.credentials,
       });
       return { type: 'OK' };
     }

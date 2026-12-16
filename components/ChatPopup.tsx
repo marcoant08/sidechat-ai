@@ -65,16 +65,12 @@ export function ChatPopup({
   const [customModel, setCustomModel] = useState('');
   const [defaultProvider, setDefaultProvider] = useState<ProviderId>('openai');
   const [defaultModel, setDefaultModel] = useState('gpt-4o-mini');
-  const [configured, setConfigured] = useState(false);
-  const [unlocked, setUnlocked] = useState(false);
   const [providersWithKey, setProvidersWithKey] = useState<ProviderId[]>([]);
-  const [passphrase, setPassphrase] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const [streamingText, setStreamingText] = useState('');
   const [searchStatus, setSearchStatus] = useState<'searching' | null>(null);
   const [contextDead, setContextDead] = useState(false);
-  const [unlocking, setUnlocking] = useState(false);
   const [controlsHidden, setControlsHidden] = useState(false);
   const [controlsPinned, setControlsPinned] = useState(false);
   const [theme, setTheme] = useState<ThemeId>('light');
@@ -196,25 +192,6 @@ export function ChatPopup({
     [applyModel, handleContextDead],
   );
 
-  const refreshVault = useCallback(async () => {
-    if (!isExtensionContextValid()) {
-      handleContextDead();
-      return;
-    }
-    try {
-      const res = await sendToBackground({ type: 'VAULT_STATUS' });
-      if (res.type === 'VAULT_STATUS_RESULT') {
-        setConfigured(res.configured);
-        setUnlocked(res.unlocked);
-        setProvidersWithKey(res.providersWithKey);
-      }
-    } catch (err) {
-      if (err instanceof ExtensionContextInvalidatedError) {
-        handleContextDead();
-      }
-    }
-  }, [handleContextDead]);
-
   const pageKey = useMemo(() => getPageKey(), []);
 
   const chooseProviderForNewSession = useCallback(
@@ -320,8 +297,6 @@ export function ChatPopup({
         const vault = await sendToBackground({ type: 'VAULT_STATUS' });
         let withKeys: ProviderId[] = [];
         if (vault.type === 'VAULT_STATUS_RESULT') {
-          setConfigured(vault.configured);
-          setUnlocked(vault.unlocked);
           setProvidersWithKey(vault.providersWithKey);
           withKeys = vault.providersWithKey;
         }
@@ -367,25 +342,6 @@ export function ChatPopup({
       }
     })();
   }, [applyModel, handleContextDead, loadSession, pageKey]);
-
-  // Reconsulta o cofre ao focar / periodicamente até desbloquear.
-  useEffect(() => {
-    if (contextDead || unlocked) return;
-
-    const onFocus = () => {
-      void refreshVault();
-    };
-    window.addEventListener('focus', onFocus);
-    document.addEventListener('visibilitychange', onFocus);
-    const timer = window.setInterval(() => {
-      void refreshVault();
-    }, 2000);
-    return () => {
-      window.removeEventListener('focus', onFocus);
-      document.removeEventListener('visibilitychange', onFocus);
-      window.clearInterval(timer);
-    };
-  }, [contextDead, refreshVault, unlocked]);
 
   useEffect(() => {
     const listener = (raw: unknown) => {
@@ -461,7 +417,7 @@ export function ChatPopup({
   }, [loadSession, refreshSessions]);
 
   useEffect(() => {
-    if (!unlocked || contextDead) {
+    if (contextDead) {
       setControlsHidden(false);
       setControlsPinned(false);
       return;
@@ -480,7 +436,7 @@ export function ChatPopup({
     );
     observer.observe(target);
     return () => observer.disconnect();
-  }, [contextDead, unlocked, model]);
+  }, [contextDead, model]);
 
   useEffect(() => {
     if (!controlsPinned) return;
@@ -493,15 +449,14 @@ export function ChatPopup({
 
   // Mantém a conversa no fim enquanto a resposta aparece (streaming).
   useEffect(() => {
-    if (!unlocked) return;
     const root = scrollRef.current;
     if (!root) return;
     root.scrollTop = root.scrollHeight;
-  }, [unlocked, streamingText, displayMessages]);
+  }, [streamingText, displayMessages]);
 
   // O chat já abre com o cursor no campo de mensagem: o usuário pode digitar direto.
   useEffect(() => {
-    if (contextDead || !unlocked) return;
+    if (contextDead) return;
     const field = composerRef.current;
     if (!field || field.disabled) return;
     field.focus({ preventScroll: true });
@@ -509,7 +464,7 @@ export function ChatPopup({
     const end = field.value.length;
     field.setSelectionRange(end, end);
     field.scrollTop = field.scrollHeight;
-  }, [contextDead, unlocked]);
+  }, [contextDead]);
 
   const resolvedModel = effectiveModelId(model, customModel);
 
@@ -518,7 +473,7 @@ export function ChatPopup({
    * fechar, a escolha precisa ir para o storage para voltar pré-selecionada.
    */
   useEffect(() => {
-    if (!unlocked || contextDead) return;
+    if (contextDead) return;
     if (!resolvedModel) return;
     if (!choiceReadyRef.current) return;
     const last = lastChoiceRef.current;
@@ -533,7 +488,7 @@ export function ChatPopup({
     }).catch(() => {
       // Silencioso: não é crítico para o chat.
     });
-  }, [contextDead, provider, resolvedModel, unlocked]);
+  }, [contextDead, provider, resolvedModel]);
 
   const ensureSession = async (): Promise<string> => {
     if (sessionId) return sessionId;
@@ -556,67 +511,10 @@ export function ChatPopup({
     return s.id;
   };
 
-  const handleUnlock = async () => {
-    setError(null);
-    if (contextDead || !isExtensionContextValid()) {
-      handleContextDead();
-      return;
-    }
-    if (!passphrase) {
-      setError('Informe a senha mestre.');
-      return;
-    }
-    setUnlocking(true);
-    try {
-      const res = await sendToBackground({
-        type: 'VAULT_UNLOCK',
-        passphrase,
-      });
-      if (res.type === 'ERROR') {
-        setError(res.error);
-        return;
-      }
-      setPassphrase('');
-      const vault = await sendToBackground({ type: 'VAULT_STATUS' });
-      let withKeys = providersWithKey;
-      if (vault.type === 'VAULT_STATUS_RESULT') {
-        setConfigured(vault.configured);
-        setUnlocked(vault.unlocked);
-        setProvidersWithKey(vault.providersWithKey);
-        withKeys = vault.providersWithKey;
-      }
-      if (!sessionId) {
-        const listed = await sendToBackground({ type: 'LIST_SESSIONS' });
-        if (listed.type === 'SESSIONS_RESULT') {
-          const list = listed.sessions as ChatSession[];
-          setSessions(list);
-          const latestOnPage = list.find((s) => s.pageUrl === pageKey);
-          if (latestOnPage) {
-            await loadSession(latestOnPage.id);
-          } else {
-            chooseProviderForNewSession(withKeys, list);
-          }
-        }
-      }
-    } catch (err) {
-      if (err instanceof ExtensionContextInvalidatedError) {
-        handleContextDead();
-        return;
-      }
-      setError(err instanceof Error ? err.message : 'Falha ao desbloquear.');
-    } finally {
-      setUnlocking(false);
-    }
-  };
-
   const handleSend = async () => {
     setError(null);
     if (contextDead || !isExtensionContextValid()) {
       handleContextDead();
-      return;
-    }
-    if (!unlocked) {
-      setError('Cofre bloqueado. Desbloqueie para continuar.');
       return;
     }
     if (!providersWithKey.includes(provider)) {
@@ -781,12 +679,8 @@ export function ChatPopup({
     </>
   );
 
-  const compact = !contextDead && !unlocked;
-  const chatMode = !contextDead && unlocked;
+  const chatMode = !contextDead;
   const headerSubtitle = (() => {
-    if (!unlocked) {
-      return configured ? 'Cofre bloqueado' : 'Configure o cofre';
-    }
     const providerLabel =
       PROVIDERS.find((p) => p.id === provider)?.label ?? provider;
     const modelLabel = resolvedModel || session?.model || 'modelo';
@@ -798,7 +692,6 @@ export function ChatPopup({
       className={[
         'sidechat-root',
         'sidechat-popup',
-        compact ? 'sidechat-popup-compact' : '',
         chatMode ? 'sidechat-popup-chat' : '',
       ]
         .filter(Boolean)
@@ -845,18 +738,16 @@ export function ChatPopup({
               <Moon size={18} weight="bold" />
             )}
           </button>
-          {(unlocked || !configured) && (
-            <button
-              type="button"
-              className="sidechat-btn sidechat-btn-icon"
-              title="Configurar"
-              aria-label="Configurar"
-              disabled={contextDead}
-              onClick={openOptions}
-            >
-              <GearSix size={18} weight="bold" />
-            </button>
-          )}
+          <button
+            type="button"
+            className="sidechat-btn sidechat-btn-icon"
+            title="Configurar"
+            aria-label="Configurar"
+            disabled={contextDead}
+            onClick={openOptions}
+          >
+            <GearSix size={18} weight="bold" />
+          </button>
           <button
             type="button"
             className="sidechat-btn sidechat-btn-icon"
@@ -875,59 +766,7 @@ export function ChatPopup({
         </p>
       )}
 
-      {!contextDead && !unlocked && (
-        <div className="sidechat-unlock">
-          {!configured ? (
-            <>
-              <p className="sidechat-muted">
-                Cofre ainda não configurado. Abra as configurações para criar a
-                senha mestre.
-              </p>
-              <button
-                type="button"
-                className="sidechat-btn sidechat-btn-primary"
-                onClick={openOptions}
-              >
-                Configurar cofre
-              </button>
-            </>
-          ) : (
-            <>
-              <div className="sidechat-field" style={{ marginBottom: 0 }}>
-                <label className="sidechat-label" htmlFor="sidechat-unlock">
-                  Senha mestre
-                </label>
-                <input
-                  id="sidechat-unlock"
-                  className="sidechat-input"
-                  type="password"
-                  autoComplete="current-password"
-                  value={passphrase}
-                  disabled={unlocking}
-                  onChange={(e) => setPassphrase(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.preventDefault();
-                      void handleUnlock();
-                    }
-                  }}
-                />
-              </div>
-              <button
-                type="button"
-                className="sidechat-btn sidechat-btn-primary"
-                disabled={unlocking || !passphrase}
-                onClick={() => void handleUnlock()}
-              >
-                {unlocking ? 'Desbloqueando…' : 'Desbloquear cofre'}
-              </button>
-            </>
-          )}
-          {error && <p className="sidechat-error">{error}</p>}
-        </div>
-      )}
-
-      {!contextDead && unlocked && (
+      {!contextDead && (
         <>
           <div className="sidechat-body">
             {controlsHidden && !controlsPinned && (

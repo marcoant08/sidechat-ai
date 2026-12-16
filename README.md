@@ -22,14 +22,25 @@ Extensão para **Chrome** e **Brave** que facilita conversar com LLMs a partir d
 
 Providers suportados: **OpenAI**, **Groq**, **Anthropic**, **OpenRouter**.
 
-### Busca no Google (opcional)
+### Busca na web (opcional)
 
 Com a busca ligada, antes de responder o modelo decide automaticamente se a
 pergunta precisa de dados atuais da web (notícias, preços, versões, eventos
-recentes…). Se precisar, a extensão consulta a **Google Custom Search JSON API**
-e injeta os resultados como contexto — funciona com qualquer provider, inclusive
-o Groq. Conversas do dia a dia, código, tradução e conceitos estáveis respondem
+recentes…). Se precisar, a extensão consulta um provedor de busca e injeta os
+resultados como contexto — funciona com qualquer provider, inclusive o Groq.
+Conversas do dia a dia, código, tradução e conceitos estáveis respondem
 normalmente, sem busca.
+
+Provedores de busca:
+
+- **Tavily** (padrão) — 1.000 buscas/mês grátis com API key. **Sem key**, usa o
+  modo *keyless* do Tavily: funciona na hora, com limite por taxa de uso.
+- **Google** (Custom Search JSON API) — precisa de API key e `cx`. A API está
+  **fechada para novos clientes** e será descontinuada em 01/01/2027; mantenha
+  apenas se você já tem acesso herdado.
+
+Trocar de provedor é só uma opção nas configurações; o código da busca fica
+isolado atrás de `lib/search/`.
 
 ## Requisitos
 
@@ -53,27 +64,23 @@ npm run build
 ## Configurar
 
 1. Clique no ícone da extensão → **Configurar**, ou abra as Options da extensão.
-2. Crie uma **senha mestre** (cofre). As API keys são cifradas em disco com essa senha.
-3. **Desbloqueie** o cofre.
-4. Cole as **API keys / tokens** dos providers que for usar e salve cada uma.
-5. Defina **provider padrão** e **modelo LLM padrão** (ou um model id customizado).
-6. (Opcional) Para busca no Google: crie uma **API key** no Google Cloud com a
-   *Custom Search API* habilitada e um *Programmable Search Engine* (para
-   obter o `cx`); cole ambos em **Busca no Google** e ligue o toggle
-   **Busca no Google automática**.
-7. Salve as preferências.
+2. Cole as **API keys / tokens** dos providers que for usar e salve cada uma.
+3. Defina **provider padrão** e **modelo LLM padrão** (ou um model id customizado).
+4. (Opcional) Para busca na web: escolha o **provedor de busca**. Com **Tavily**
+   você pode salvar uma API key (grátis, 1.000/mês) ou deixar em branco para
+   usar o modo keyless; ligue o toggle **Busca na web automática**.
+5. Salve as preferências.
 
-O desbloqueio dura a sessão do navegador (sobrevive ao restart do service worker). Ao fechar o navegador, o cofre bloqueia de novo.
+Não há senha. As keys ficam salvas neste navegador.
 
 ## Usar
 
-1. Desbloqueie o cofre nas Options (se estiver bloqueado).
-2. Em qualquer página, selecione um trecho de texto.
-3. Clique no botão **AI**.
-4. Escolha uma sessão existente ou **Nova**.
-5. Edite a mensagem no composer (o texto selecionado já vem preenchido).
-6. Clique em **Enviar** (ou Enter). Shift+Enter quebra linha.
-7. A resposta aparece em streaming no popup.
+1. Em qualquer página, selecione um trecho de texto.
+2. Clique no botão **AI**.
+3. Escolha uma sessão existente ou **Nova**.
+4. Edite a mensagem no composer (o texto selecionado já vem preenchido).
+5. Clique em **Enviar** (ou Enter). Shift+Enter quebra linha.
+6. A resposta aparece em streaming no popup.
 
 Pelo chat você também pode trocar provider/modelo entre os configurados, ou abrir **Configurar…** para editar tokens.
 
@@ -93,11 +100,11 @@ npm run build     # build de produção
 ## Privacidade e segurança
 
 - **Envio manual:** seleção e abertura do popup **não** chamam a API.
-- **Keys:** armazenadas cifradas (`AES-GCM` + senha mestre via `PBKDF2`) em `chrome.storage.local`. Após o unlock, ficam também em `chrome.storage.session` (memória da sessão do navegador) para sobreviver ao restart do service worker MV3; limpam ao fechar o navegador ou ao bloquear.
+- **Keys:** salvas neste navegador (`chrome.storage.local`), sem senha e sem sync.
 - **Keys nunca** são enviadas ao content script nem renderizadas depois de salvas.
 - **Histórico** fica só no navegador (`chrome.storage.local`), sem sync.
 - **Texto selecionado e mensagens** vão ao provider escolhido — não use com dados sensíveis.
-- **Busca no Google:** quando ligada e o modelo decide buscar, a consulta (derivada da sua mensagem) é enviada à Google Custom Search API. Os resultados voltam como contexto para o provider.
+- **Busca na web:** quando ligada e o modelo decide buscar, a consulta (derivada da sua mensagem) é enviada ao provedor de busca escolhido (Tavily por padrão). Os resultados voltam como contexto para o provider.
 - Respostas do modelo são renderizadas como **texto puro** (sem HTML) para reduzir risco de XSS.
 - O messaging interno valida o `sender` da extensão e o schema das mensagens.
 
@@ -105,19 +112,19 @@ npm run build     # build de produção
 
 | Risco | Mitigação / residual |
 | --- | --- |
-| Keys em plaintext no disco | Cifradas com senha mestre |
+| Keys neste navegador | Ficam em `chrome.storage.local`, sem senha |
 | Página maliciosa | Sem `postMessage` com a página; keys só no background |
 | XSS via resposta do LLM | UI só texto |
-| Malware no SO / dump de memória | Após unlock, keys existem em memória — risco residual |
+| Malware no SO | Quem lê o perfil do navegador lê as keys — risco residual |
 | Provider vê o conteúdo | Inerente ao uso de APIs de LLM |
 
 Uso recomendado: pessoal / desenvolvimento, com keys próprias.
 
 ## Estrutura
 
-- `entrypoints/background.ts` — cofre, providers, busca, streaming
+- `entrypoints/background.ts` — keys, providers, busca, streaming
 - `entrypoints/content/` — botão de seleção + chat popup
 - `entrypoints/options/` — configuração
 - `entrypoints/popup/` — status + atalho Configurar
 - `lib/search/` — decisão automática + cliente da Google Custom Search
-- `lib/` — crypto, storage, providers, messaging
+- `lib/` — storage, providers, messaging

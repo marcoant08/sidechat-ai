@@ -6,19 +6,19 @@ import {
   type ThemeId,
 } from './storage/settings';
 import { isProviderId, type ProviderId } from './providers/types';
+import { isSearchProviderId, type SearchProviderId } from './search/types';
 
 export type ClientMessage =
   | { type: 'VAULT_STATUS' }
-  | { type: 'VAULT_SETUP'; passphrase: string }
-  | { type: 'VAULT_UNLOCK'; passphrase: string }
-  | { type: 'VAULT_LOCK' }
-  | { type: 'VAULT_DISABLE_PASSWORD' }
   | { type: 'VAULT_SET_KEY'; provider: ProviderId; apiKey: string }
   | {
       type: 'VAULT_SET_SEARCH';
-      /** undefined mantém a credencial atual; vazio remove. */
-      googleApiKey?: string;
-      googleCx?: string;
+      /** Troca o provedor de busca ativo. */
+      provider?: SearchProviderId;
+      /** A qual provedor as credenciais se aplicam (padrão: o ativo). */
+      providerId?: SearchProviderId;
+      /** undefined mantém; vazio remove. */
+      credentials?: Record<string, string | undefined>;
     }
   | { type: 'GET_SETTINGS' }
   | {
@@ -61,11 +61,9 @@ export type ServerMessage =
   | { type: 'ERROR'; error: string }
   | {
       type: 'VAULT_STATUS_RESULT';
-      configured: boolean;
-      unlocked: boolean;
-      passwordDisabled: boolean;
       providersWithKey: ProviderId[];
-      hasGoogleSearch: boolean;
+      searchProvider: SearchProviderId;
+      searchReady: boolean;
     }
   | {
       type: 'SETTINGS_RESULT';
@@ -106,21 +104,11 @@ export function parseClientMessage(raw: unknown): ClientMessage {
 
   switch (type) {
     case 'VAULT_STATUS':
-    case 'VAULT_LOCK':
-    case 'VAULT_DISABLE_PASSWORD':
     case 'GET_SETTINGS':
     case 'LIST_SESSIONS':
     case 'CLEAR_SESSIONS':
     case 'OPEN_OPTIONS':
       return { type };
-
-    case 'VAULT_SETUP':
-    case 'VAULT_UNLOCK': {
-      if (!isNonEmptyString(msg.passphrase, 256)) {
-        throw new Error('Senha inválida.');
-      }
-      return { type, passphrase: msg.passphrase };
-    }
 
     case 'VAULT_SET_KEY': {
       if (!isProviderId(msg.provider)) throw new Error('Provider inválido.');
@@ -131,18 +119,44 @@ export function parseClientMessage(raw: unknown): ClientMessage {
     }
 
     case 'VAULT_SET_SEARCH': {
-      const readCred = (value: unknown): string | undefined => {
-        if (value === undefined) return undefined;
-        if (typeof value !== 'string' || value.length > 512) {
-          throw new Error('Credencial de busca inválida.');
+      const provider =
+        msg.provider === undefined
+          ? undefined
+          : isSearchProviderId(msg.provider)
+            ? msg.provider
+            : (() => {
+                throw new Error('Provedor de busca inválido.');
+              })();
+      const providerId =
+        msg.providerId === undefined
+          ? undefined
+          : isSearchProviderId(msg.providerId)
+            ? msg.providerId
+            : (() => {
+                throw new Error('Provedor de busca inválido.');
+              })();
+
+      let credentials: Record<string, string | undefined> | undefined;
+      if (msg.credentials !== undefined) {
+        if (
+          !msg.credentials ||
+          typeof msg.credentials !== 'object' ||
+          Array.isArray(msg.credentials)
+        ) {
+          throw new Error('Credenciais de busca inválidas.');
         }
-        return value;
-      };
-      return {
-        type,
-        googleApiKey: readCred(msg.googleApiKey),
-        googleCx: readCred(msg.googleCx),
-      };
+        credentials = {};
+        for (const [key, value] of Object.entries(
+          msg.credentials as Record<string, unknown>,
+        )) {
+          if (value === undefined) continue;
+          if (typeof value !== 'string' || value.length > 512) {
+            throw new Error('Credencial de busca inválida.');
+          }
+          credentials[key] = value;
+        }
+      }
+      return { type, provider, providerId, credentials };
     }
 
     case 'SAVE_SETTINGS': {

@@ -1,8 +1,6 @@
 import {
   FloppyDisk,
   Key,
-  LockKey,
-  LockKeyOpen,
   MagnifyingGlass,
   Plus,
   Trash,
@@ -16,6 +14,11 @@ import {
   resolveModelSelection,
 } from '../../lib/models';
 import { PROVIDERS, type ProviderId } from '../../lib/providers/types';
+import {
+  getSearchProvider,
+  SEARCH_PROVIDERS,
+  type SearchProviderId,
+} from '../../lib/search/types';
 import {
   defaultProviderModels,
   getModelsForProvider,
@@ -32,18 +35,15 @@ function emptyKeyDrafts(): Record<ProviderId, string> {
 }
 
 export default function App() {
-  const [configured, setConfigured] = useState(false);
-  const [unlocked, setUnlocked] = useState(false);
-  const [passwordDisabled, setPasswordDisabled] = useState(false);
   const [providersWithKey, setProvidersWithKey] = useState<ProviderId[]>([]);
-  const [hasGoogleSearch, setHasGoogleSearch] = useState(false);
-  const [googleApiKeyDraft, setGoogleApiKeyDraft] = useState('');
-  const [googleCxDraft, setGoogleCxDraft] = useState('');
+  const [searchProvider, setSearchProvider] = useState<SearchProviderId>(
+    'tavily',
+  );
+  const [searchReady, setSearchReady] = useState(false);
+  const [searchCredDrafts, setSearchCredDrafts] = useState<
+    Record<string, string>
+  >({});
   const [searchEnabled, setSearchEnabled] = useState(false);
-  const [passphrase, setPassphrase] = useState('');
-  const [passphraseConfirm, setPassphraseConfirm] = useState('');
-  /** Formulário de definir/ativar senha quando o cofre usa o modo sem senha. */
-  const [setupOpen, setSetupOpen] = useState(false);
   const [defaultProvider, setDefaultProvider] = useState<ProviderId>('openai');
   const [defaultModel, setDefaultModel] = useState('gpt-4o-mini');
   const [customModel, setCustomModel] = useState('');
@@ -61,6 +61,13 @@ export default function App() {
     [defaultProvider, providerModels],
   );
 
+  const activeSearchProvider = useMemo(
+    () => getSearchProvider(searchProvider),
+    [searchProvider],
+  );
+  const activeSearchFields = activeSearchProvider.fields;
+  const searchHint = activeSearchProvider.hint;
+
   const tabModels = useMemo(
     () => getModelsForProvider(modelsTab, providerModels),
     [modelsTab, providerModels],
@@ -69,11 +76,9 @@ export default function App() {
   const refresh = useCallback(async () => {
     const vault = await sendToBackground({ type: 'VAULT_STATUS' });
     if (vault.type === 'VAULT_STATUS_RESULT') {
-      setConfigured(vault.configured);
-      setUnlocked(vault.unlocked);
-      setPasswordDisabled(vault.passwordDisabled);
       setProvidersWithKey(vault.providersWithKey);
-      setHasGoogleSearch(vault.hasGoogleSearch);
+      setSearchProvider(vault.searchProvider);
+      setSearchReady(vault.searchReady);
     }
     const settings = await sendToBackground({ type: 'GET_SETTINGS' });
     if (settings.type === 'SETTINGS_RESULT') {
@@ -104,70 +109,6 @@ export default function App() {
     setError(text);
   };
 
-  const handleSetup = async () => {
-    if (passphrase !== passphraseConfirm) {
-      showErr('As senhas não coincidem.');
-      return;
-    }
-    const wasOpen = configured;
-    const res = await sendToBackground({
-      type: 'VAULT_SETUP',
-      passphrase,
-    });
-    if (res.type === 'ERROR') {
-      showErr(res.error);
-      return;
-    }
-    setPassphrase('');
-    setPassphraseConfirm('');
-    setSetupOpen(false);
-    showOk(
-      wasOpen
-        ? 'Senha ativada. As keys foram cifradas.'
-        : 'Cofre criado e desbloqueado.',
-    );
-    await refresh();
-  };
-
-  const handleUnlock = async () => {
-    const res = await sendToBackground({
-      type: 'VAULT_UNLOCK',
-      passphrase,
-    });
-    if (res.type === 'ERROR') {
-      showErr(res.error);
-      return;
-    }
-    setPassphrase('');
-    showOk('Cofre desbloqueado.');
-    await refresh();
-  };
-
-  const handleLock = async () => {
-    await sendToBackground({ type: 'VAULT_LOCK' });
-    showOk('Cofre bloqueado.');
-    await refresh();
-  };
-
-  const handleDisablePassword = async () => {
-    const confirmText =
-      !configured || !unlocked
-        ? 'Criar o cofre sem senha? As API keys ficarão salvas sem cifragem neste navegador.'
-        : 'Desativar a senha mestre? As API keys passarão a ficar salvas sem cifragem neste navegador.';
-    if (!confirm(confirmText)) {
-      return;
-    }
-    const res = await sendToBackground({ type: 'VAULT_DISABLE_PASSWORD' });
-    if (res.type === 'ERROR') {
-      showErr(res.error);
-      return;
-    }
-    setPassphrase('');
-    setPassphraseConfirm('');
-    showOk('Cofre sem senha. As keys ficam salvas sem cifragem.');
-    await refresh();
-  };
-
   const handleSaveKey = async (provider: ProviderId) => {
     const res = await sendToBackground({
       type: 'VAULT_SET_KEY',
@@ -179,23 +120,44 @@ export default function App() {
       return;
     }
     setKeyDrafts((prev) => ({ ...prev, [provider]: '' }));
-    showOk(`Key de ${provider} salva no cofre.`);
+    showOk(`Key de ${provider} salva.`);
     await refresh();
   };
 
   const handleSaveSearch = async () => {
+    // Envia apenas os campos preenchidos; vazios são ignorados (não apagam).
+    const credentials: Record<string, string> = {};
+    for (const [key, value] of Object.entries(searchCredDrafts)) {
+      const trimmed = value.trim();
+      if (trimmed) credentials[key] = trimmed;
+    }
     const res = await sendToBackground({
       type: 'VAULT_SET_SEARCH',
-      googleApiKey: googleApiKeyDraft.trim() || undefined,
-      googleCx: googleCxDraft.trim() || undefined,
+      provider: searchProvider,
+      providerId: searchProvider,
+      credentials,
     });
     if (res.type === 'ERROR') {
       showErr(res.error);
       return;
     }
-    setGoogleApiKeyDraft('');
-    setGoogleCxDraft('');
-    showOk('Credenciais da busca salvas no cofre.');
+    setSearchCredDrafts({});
+    showOk('Credenciais da busca salvas.');
+    await refresh();
+  };
+
+  const handleChangeSearchProvider = async (id: SearchProviderId) => {
+    setSearchProvider(id);
+    setSearchCredDrafts({});
+    const res = await sendToBackground({
+      type: 'VAULT_SET_SEARCH',
+      provider: id,
+      providerId: id,
+    });
+    if (res.type === 'ERROR') {
+      showErr(res.error);
+      return;
+    }
     await refresh();
   };
 
@@ -287,45 +249,27 @@ export default function App() {
           </div>
         </div>
         <p className="opts-lead">
-          Desbloqueie o cofre, salve as API keys e escolha o provider/modelo
-          padrão. Ajuste também as opções que aparecem nos selects de cada
-          provider.
+          Salve as API keys e escolha o provider/modelo padrão. Ajuste também
+          as opções que aparecem nos selects de cada provider.
         </p>
       </header>
 
-      <div className="opts-status" aria-label="Status do cofre">
-        <span className={`opts-pill ${configured ? 'opts-pill-ok' : ''}`}>
-          Cofre: {configured ? 'configurado' : 'não configurado'}
-        </span>
-        <span className={`opts-pill ${unlocked ? 'opts-pill-ok' : ''}`}>
-          {passwordDisabled && configured
-            ? 'Sem senha'
-            : unlocked
-              ? 'Desbloqueado'
-              : 'Bloqueado'}
-        </span>
-        {unlocked && (
-          <>
-            <span className="opts-status-divider" aria-hidden />
-            {PROVIDERS.map((p) => {
-              const ready = providersWithKey.includes(p.id);
-              return (
-                <span key={p.id} className="opts-status-item">
-                  <span className="opts-status-name">{p.label}</span>
-                  <span
-                    className={
-                      ready
-                        ? 'opts-tag opts-tag-ok'
-                        : 'opts-tag opts-tag-missing'
-                    }
-                  >
-                    {ready ? 'Configurado' : 'Não configurado'}
-                  </span>
-                </span>
-              );
-            })}
-          </>
-        )}
+      <div className="opts-status" aria-label="Status das API keys">
+        {PROVIDERS.map((p) => {
+          const ready = providersWithKey.includes(p.id);
+          return (
+            <span key={p.id} className="opts-status-item">
+              <span className="opts-status-name">{p.label}</span>
+              <span
+                className={
+                  ready ? 'opts-tag opts-tag-ok' : 'opts-tag opts-tag-missing'
+                }
+              >
+                {ready ? 'Configurado' : 'Não configurado'}
+              </span>
+            </span>
+          );
+        })}
       </div>
 
       {(message || error) && (
@@ -341,172 +285,13 @@ export default function App() {
         <strong>Privacidade</strong>
         <p>
           Texto selecionado e mensagens vão para o provider escolhido. Não
-          selecione senhas ou dados sensíveis. As API keys ficam cifradas no
-          navegador com a senha mestre.
+          cole senhas ou dados sensíveis no chat. As API keys ficam salvas
+          neste navegador, sem senha.
         </p>
       </aside>
 
       <div className="opts-layout">
         <div className="opts-col">
-          <section className="opts-card opts-card-compact">
-            <div className="opts-card-head">
-              <LockKey size={20} weight="duotone" />
-              <div>
-                <h2>Cofre</h2>
-                <p>
-                  Senha mestre para cifrar e liberar as API keys. Senhas curtas
-                  são permitidas; você também pode usar o cofre sem senha.
-                </p>
-              </div>
-            </div>
-
-            {!configured || (configured && passwordDisabled && setupOpen) ? (
-              <>
-                <div className="opts-field">
-                  <label htmlFor="opts-pass-new">
-                    {configured ? 'Ativar senha (mín. 4)' : 'Nova senha (mín. 4)'}
-                  </label>
-                  <div className="opts-control">
-                    <input
-                      id="opts-pass-new"
-                      className="opts-input"
-                      type="password"
-                      size={1}
-                      autoComplete="new-password"
-                      value={passphrase}
-                      onChange={(e) => setPassphrase(e.target.value)}
-                    />
-                  </div>
-                </div>
-                <div className="opts-field">
-                  <label htmlFor="opts-pass-confirm">Confirmar senha</label>
-                  <div className="opts-control">
-                    <input
-                      id="opts-pass-confirm"
-                      className="opts-input"
-                      type="password"
-                      size={1}
-                      autoComplete="new-password"
-                      value={passphraseConfirm}
-                      onChange={(e) => setPassphraseConfirm(e.target.value)}
-                    />
-                  </div>
-                </div>
-                <div className="opts-actions">
-                  <button
-                    type="button"
-                    className="opts-btn opts-btn-primary"
-                    onClick={() => void handleSetup()}
-                  >
-                    {configured ? 'Ativar senha' : 'Criar cofre'}
-                  </button>
-                  {configured ? (
-                    <button
-                      type="button"
-                      className="opts-btn"
-                      onClick={() => {
-                        setSetupOpen(false);
-                        setPassphrase('');
-                        setPassphraseConfirm('');
-                      }}
-                    >
-                      Cancelar
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      className="opts-btn"
-                      onClick={() => void handleDisablePassword()}
-                    >
-                      Usar sem senha
-                    </button>
-                  )}
-                </div>
-                {!configured && (
-                  <p className="opts-hint">
-                    Sem senha, as API keys ficam salvas sem cifragem neste
-                    navegador. Com senha, elas ficam cifradas.
-                  </p>
-                )}
-              </>
-            ) : passwordDisabled ? (
-              <>
-                <p className="opts-note opts-note-ok">
-                  O cofre está sem senha: as API keys ficam salvas sem cifragem
-                  neste navegador.
-                </p>
-                <div className="opts-actions">
-                  <button
-                    type="button"
-                    className="opts-btn opts-btn-primary"
-                    onClick={() => setSetupOpen(true)}
-                  >
-                    <LockKey size={16} weight="bold" />
-                    Ativar senha
-                  </button>
-                </div>
-              </>
-            ) : (
-              <>
-                {!unlocked && (
-                  <div className="opts-field">
-                    <label htmlFor="opts-pass">Senha mestre</label>
-                    <div className="opts-control">
-                      <input
-                        id="opts-pass"
-                        className="opts-input"
-                        type="password"
-                        size={1}
-                        autoComplete="current-password"
-                        value={passphrase}
-                        onChange={(e) => setPassphrase(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter') void handleUnlock();
-                        }}
-                      />
-                    </div>
-                  </div>
-                )}
-                <div className="opts-actions">
-                  {!unlocked ? (
-                    <button
-                      type="button"
-                      className="opts-btn opts-btn-primary"
-                      onClick={() => void handleUnlock()}
-                    >
-                      <LockKeyOpen size={16} weight="bold" />
-                      Desbloquear
-                    </button>
-                  ) : (
-                    <>
-                      <button
-                        type="button"
-                        className="opts-btn"
-                        onClick={() => void handleLock()}
-                      >
-                        <LockKey size={16} weight="bold" />
-                        Bloquear
-                      </button>
-                      <button
-                        type="button"
-                        className="opts-btn opts-btn-danger"
-                        onClick={() => void handleDisablePassword()}
-                      >
-                        Desativar senha
-                      </button>
-                    </>
-                  )}
-                </div>
-                {unlocked && (
-                  <p className="opts-hint">
-                    Desativar a senha passa a guardar as keys sem cifragem neste
-                    navegador.
-                  </p>
-                )}
-              </>
-            )}
-          </section>
-
           <section className="opts-card">
             <div className="opts-card-head">
               <FloppyDisk size={20} weight="duotone" />
@@ -592,7 +377,7 @@ export default function App() {
               )}
               <div className="opts-field opts-field-span">
                 <label htmlFor="opts-search">
-                  Busca no Google automática
+                  Busca na web automática
                 </label>
                 <div className="opts-toggle-row">
                   <input
@@ -618,10 +403,7 @@ export default function App() {
             <Key size={20} weight="duotone" />
             <div>
               <h2>API keys</h2>
-              <p>
-                Desbloqueie o cofre para salvar. Os valores não são mostrados
-                depois.
-              </p>
+              <p>Os valores não são mostrados depois de salvos.</p>
             </div>
           </div>
 
@@ -655,14 +437,7 @@ export default function App() {
                       type="password"
                       size={1}
                       autoComplete="off"
-                      disabled={!unlocked}
-                      placeholder={
-                        unlocked
-                          ? hasKey
-                            ? 'Cole para substituir'
-                            : 'sk-…'
-                          : 'Desbloqueie o cofre'
-                      }
+                      placeholder={hasKey ? 'Cole para substituir' : 'sk-…'}
                       value={keyDrafts[p.id]}
                       onChange={(e) =>
                         setKeyDrafts((prev) => ({
@@ -675,7 +450,6 @@ export default function App() {
                   <button
                     type="button"
                     className="opts-btn"
-                    disabled={!unlocked}
                     onClick={() => void handleSaveKey(p.id)}
                   >
                     Salvar key
@@ -775,75 +549,80 @@ export default function App() {
           <div className="opts-card-head">
             <MagnifyingGlass size={20} weight="duotone" />
             <div>
-              <h2>Busca no Google</h2>
+              <h2>Busca na web</h2>
               <p>
-                Credenciais da Custom Search JSON API. Crie uma API key no
-                Google Cloud (com a Custom Search API habilitada) e um
-                Programmable Search Engine para obter o <code>cx</code>. Ficam
-                cifradas no cofre junto das API keys.
+                Provedor usado pela busca automática. As credenciais ficam
+                salvas neste navegador, junto das API keys. {searchHint}
               </p>
             </div>
           </div>
 
           <div className="opts-defaults">
             <div className="opts-field">
-              <label htmlFor="opts-google-key">Google API key</label>
+              <label htmlFor="opts-search-provider">Provedor de busca</label>
               <div className="opts-control">
-                <input
-                  id="opts-google-key"
+                <select
+                  id="opts-search-provider"
                   className="opts-input"
-                  type="password"
-                  size={1}
-                  autoComplete="off"
-                  disabled={!unlocked}
-                  placeholder={
-                    unlocked
-                      ? hasGoogleSearch
-                        ? 'Cole para substituir'
-                        : 'AIza…'
-                      : 'Desbloqueie o cofre'
+                  value={searchProvider}
+                  onChange={(e) =>
+                    void handleChangeSearchProvider(
+                      e.target.value as SearchProviderId,
+                    )
                   }
-                  value={googleApiKeyDraft}
-                  onChange={(e) => setGoogleApiKeyDraft(e.target.value)}
-                />
+                >
+                  {SEARCH_PROVIDERS.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.label}
+                    </option>
+                  ))}
+                </select>
               </div>
             </div>
-            <div className="opts-field">
-              <label htmlFor="opts-google-cx">Search engine ID (cx)</label>
-              <div className="opts-control">
-                <input
-                  id="opts-google-cx"
-                  className="opts-input"
-                  size={1}
-                  autoComplete="off"
-                  disabled={!unlocked}
-                  placeholder={
-                    unlocked
-                      ? hasGoogleSearch
-                        ? 'Cole para substituir'
-                        : 'ex: 017576662512468239146:omuauf_lfve'
-                      : 'Desbloqueie o cofre'
-                  }
-                  value={googleCxDraft}
-                  onChange={(e) => setGoogleCxDraft(e.target.value)}
-                />
+
+            {activeSearchFields.map((field) => (
+              <div className="opts-field" key={field.key}>
+                <label htmlFor={`opts-search-${field.key}`}>
+                  {field.label}
+                </label>
+                <div className="opts-control">
+                  <input
+                    id={`opts-search-${field.key}`}
+                    className="opts-input"
+                    type={field.secret ? 'password' : 'text'}
+                    size={1}
+                    autoComplete="off"
+                    placeholder={field.placeholder}
+                    value={searchCredDrafts[field.key] ?? ''}
+                    onChange={(e) =>
+                      setSearchCredDrafts((prev) => ({
+                        ...prev,
+                        [field.key]: e.target.value,
+                      }))
+                    }
+                  />
+                </div>
               </div>
-            </div>
+            ))}
           </div>
+
+          {activeSearchProvider.keyless && (
+            <p className="opts-hint">
+              Sem key, a busca usa o modo keyless do Tavily — funciona
+              imediatamente, com limite de uso por taxa.
+            </p>
+          )}
 
           <div className="opts-actions">
             <button
               type="button"
               className="opts-btn"
-              disabled={!unlocked}
               onClick={() => void handleSaveSearch()}
             >
               Salvar credenciais de busca
             </button>
-            <span
-              className={hasGoogleSearch ? 'opts-tag opts-tag-ok' : 'opts-tag'}
-            >
-              {hasGoogleSearch ? 'Configurado' : 'Não configurado'}
+            <span className={searchReady ? 'opts-tag opts-tag-ok' : 'opts-tag'}>
+              {searchReady ? 'Pronto' : 'Não configurado'}
             </span>
           </div>
         </section>
