@@ -1,3 +1,4 @@
+import { normalizeSystemPrompt } from '../prompt';
 import {
   getProvider,
   isProviderId,
@@ -16,8 +17,10 @@ export interface Settings {
   defaultModel: string;
   theme: ThemeId;
   providerModels: ProviderModelLists;
-  /** Busca no Google automática antes de responder. */
+  /** Busca na web automática antes de responder. */
   searchEnabled: boolean;
+  /** Instruções enviadas ao modelo em toda mensagem. */
+  systemPrompt: string;
   /** Último provider escolhido no chat, para pré-selecionar ao reabrir. */
   lastProvider?: ProviderId;
   /** Último modelo escolhido no chat, para pré-selecionar ao reabrir. */
@@ -55,6 +58,7 @@ const DEFAULT_SETTINGS: Settings = {
   theme: 'light',
   providerModels: defaultProviderModels(),
   searchEnabled: false,
+  systemPrompt: normalizeSystemPrompt(undefined),
 };
 
 export function isThemeId(value: unknown): value is ThemeId {
@@ -144,6 +148,7 @@ export async function getSettings(): Promise<Settings> {
 
   const theme = isThemeId(stored.theme) ? stored.theme : DEFAULT_SETTINGS.theme;
   const searchEnabled = normalizeSearchEnabled(stored.searchEnabled);
+  const systemPrompt = normalizeSystemPrompt(stored.systemPrompt);
 
   let providerModels = sanitizeProviderModels(stored.providerModels);
   const appliedVersion =
@@ -159,6 +164,7 @@ export async function getSettings(): Promise<Settings> {
         theme,
         providerModels,
         searchEnabled,
+        systemPrompt,
         modelsVersion: MODELS_SCHEMA_VERSION,
         lastProvider: isProviderId(stored.lastProvider)
           ? stored.lastProvider
@@ -177,6 +183,7 @@ export async function getSettings(): Promise<Settings> {
     theme,
     providerModels,
     searchEnabled,
+    systemPrompt,
     lastProvider: isProviderId(stored.lastProvider)
       ? stored.lastProvider
       : undefined,
@@ -206,6 +213,9 @@ export async function saveSettings(settings: Settings): Promise<void> {
       theme: settings.theme,
       providerModels,
       searchEnabled: settings.searchEnabled ?? current.searchEnabled,
+      systemPrompt: normalizeSystemPrompt(
+        settings.systemPrompt ?? current.systemPrompt,
+      ),
       modelsVersion: MODELS_SCHEMA_VERSION,
       lastProvider: current.lastProvider ?? settings.lastProvider,
       lastModel: current.lastModel ?? settings.lastModel,
@@ -229,6 +239,7 @@ export async function saveLastChoice(
       theme: current.theme,
       providerModels: current.providerModels,
       searchEnabled: current.searchEnabled,
+      systemPrompt: current.systemPrompt,
       modelsVersion: MODELS_SCHEMA_VERSION,
       lastProvider: provider,
       lastModel: trimmed,

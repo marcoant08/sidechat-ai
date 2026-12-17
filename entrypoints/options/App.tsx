@@ -13,6 +13,7 @@ import {
   MODEL_DIGITAR,
   resolveModelSelection,
 } from '../../lib/models';
+import { DEFAULT_SYSTEM_PROMPT } from '../../lib/prompt';
 import { PROVIDERS, type ProviderId } from '../../lib/providers/types';
 import {
   getSearchProvider,
@@ -44,6 +45,7 @@ export default function App() {
     Record<string, string>
   >({});
   const [searchEnabled, setSearchEnabled] = useState(false);
+  const [systemPrompt, setSystemPrompt] = useState(DEFAULT_SYSTEM_PROMPT);
   const [defaultProvider, setDefaultProvider] = useState<ProviderId>('openai');
   const [defaultModel, setDefaultModel] = useState('gpt-4o-mini');
   const [customModel, setCustomModel] = useState('');
@@ -85,6 +87,7 @@ export default function App() {
       setDefaultProvider(settings.defaultProvider);
       setProviderModels(settings.providerModels);
       setSearchEnabled(settings.searchEnabled);
+      setSystemPrompt(settings.systemPrompt);
       const known = getModelsForProvider(
         settings.defaultProvider,
         settings.providerModels,
@@ -173,6 +176,7 @@ export default function App() {
       defaultModel: model,
       providerModels,
       searchEnabled,
+      systemPrompt,
     });
     if (res.type === 'ERROR') {
       showErr(res.error);
@@ -627,10 +631,48 @@ export default function App() {
           </div>
         </section>
 
+        <section className="opts-card opts-card-wide">
+          <div className="opts-card-head">
+            <div>
+              <h2>Prompt de sistema</h2>
+              <p>
+                Instruções enviadas ao modelo em toda mensagem. O campo já vem
+                com o prompt padrão. Salve para aplicar.
+              </p>
+            </div>
+          </div>
+          <label className="opts-sr" htmlFor="opts-system-prompt">
+            Prompt de sistema
+          </label>
+          <textarea
+            id="opts-system-prompt"
+            className="opts-input opts-prompt"
+            rows={14}
+            value={systemPrompt}
+            onChange={(e) => setSystemPrompt(e.target.value)}
+          />
+          <div className="opts-actions">
+            <button
+              type="button"
+              className="opts-btn"
+              onClick={() => {
+                setSystemPrompt(DEFAULT_SYSTEM_PROMPT);
+                showOk('Prompt padrão restaurado no campo. Lembre de salvar.');
+              }}
+            >
+              <ArrowCounterClockwise size={16} />
+              Restaurar padrão
+            </button>
+          </div>
+        </section>
+
         <section className="opts-card opts-card-wide opts-save-bar">
           <div>
             <h2>Salvar alterações</h2>
-            <p>Grava provider/modelo padrão e as listas de modelos.</p>
+            <p>
+              Grava provider, modelo padrão, listas de modelos e o prompt de
+              sistema.
+            </p>
           </div>
           <button
             type="button"

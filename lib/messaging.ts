@@ -6,6 +6,7 @@ import {
   type ThemeId,
 } from './storage/settings';
 import { isProviderId, type ProviderId } from './providers/types';
+import { MAX_SYSTEM_PROMPT_CHARS } from './prompt';
 import { isSearchProviderId, type SearchProviderId } from './search/types';
 
 export type ClientMessage =
@@ -27,6 +28,7 @@ export type ClientMessage =
       defaultModel: string;
       providerModels?: ProviderModelLists;
       searchEnabled?: boolean;
+      systemPrompt?: string;
     }
   | { type: 'SET_THEME'; theme: ThemeId }
   | { type: 'SAVE_LAST_CHOICE'; provider: ProviderId; model: string }
@@ -72,6 +74,7 @@ export type ServerMessage =
       theme: ThemeId;
       providerModels: ProviderModelLists;
       searchEnabled: boolean;
+      systemPrompt: string;
       lastProvider?: ProviderId;
       lastModel?: string;
     }
@@ -172,12 +175,23 @@ export function parseClientMessage(raw: unknown): ClientMessage {
           : sanitizeProviderModels(msg.providerModels);
       const searchEnabled =
         msg.searchEnabled === undefined ? undefined : Boolean(msg.searchEnabled);
+      let systemPrompt: string | undefined;
+      if (msg.systemPrompt !== undefined) {
+        if (
+          typeof msg.systemPrompt !== 'string' ||
+          msg.systemPrompt.length > MAX_SYSTEM_PROMPT_CHARS
+        ) {
+          throw new Error('Prompt de sistema inválido ou muito longo.');
+        }
+        systemPrompt = msg.systemPrompt;
+      }
       return {
         type,
         defaultProvider: msg.defaultProvider,
         defaultModel: msg.defaultModel,
         providerModels,
         searchEnabled,
+        systemPrompt,
       };
     }
 

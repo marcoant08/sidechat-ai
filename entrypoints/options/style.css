@@ -312,6 +312,14 @@ textarea.opts-input {
   font-size: 0.9rem;
 }
 
+.opts-prompt {
+  min-height: 16rem;
+  resize: vertical;
+  line-height: 1.45;
+  font-family: var(--opts-mono);
+  font-size: 0.82rem;
+}
+
 .opts-input:focus {
   outline: 2px solid rgba(15, 118, 110, 0.35);
   outline-offset: 1px;
